@@ -15,7 +15,8 @@ in transaction type `0x05`, next to the ordinary ECDSA transactions.
 Not included: gas rules, fork activation, RPC and the transaction pool. They stay in the
 [node](https://github.com/xwindpay/windpay-mainnet).
 
-There is no hybrid mode. A transaction carries either an ECDSA signature or an ML-DSA signature, never both.
+An account can use ML-DSA in two ways: as a [full ML-DSA account](#full-ml-dsa-account), or in [Hybrid mode](#hybrid-mode), where
+an existing ECDSA account is linked to an ML-DSA key.
 
 ## Parameters
 
@@ -90,13 +91,59 @@ controls the account, so store it safely.
 `Sender` proves that the key signed the transaction. It does not prove that the key belongs to the account in `From`. Check that
 with `pqkeys.CheckSender`, which reads the Key Registry.
 
-## Key Registry
+## Full ML-DSA account
 
-An existing ECDSA account can move to an ML-DSA key through the contract at `0x0000000000000000000000000000000000005000`:
+The address is made from the ML-DSA key itself, so the account can send type-5 transactions at once. It needs no entry in the Key
+Registry.
 
-1. The account calls `propose(alg, publicKey)`. This only records the key.
-2. The account sends one type-5 transaction signed with that key. The node then makes the key active and locks the account:
-   its ECDSA transactions are refused from then on.
+## Hybrid mode
+
+In Hybrid mode, an existing ECDSA account is linked to an ML-DSA key through the `WindpayKeyRegistry` system contract at
+`0x0000000000000000000000000000000000005000`. The account keeps its address.
+
+Hybrid does not mean two signatures on one transaction. Every transaction carries one signature, ECDSA or ML-DSA. Once the link is
+active, only ML-DSA transactions are accepted from the account.
+
+### How linking works
+
+1. **Propose.** The account calls `propose(alg, publicKey)`. The contract stores `keccak256(alg || publicKey)` as the pending key.
+   Nothing else changes yet, and `cancel()` removes the pending key.
+2. **Activate.** The account sends a type-5 transaction signed with that ML-DSA key, with its own address in `From`. This proves
+   that the sender holds the key. The node makes the key active, clears the pending key and writes a `KeyActivated` event.
+
+Only an account itself can call `propose` and `cancel`; calls made through another contract are refused. The contract checks the
+size of the public key, but not who holds it. A mistyped key that nobody holds stays pending and does not lock the account. Propose
+only your own key: whoever holds the pending key can activate it, and then controls the account.
+
+### Which transactions are accepted
+
+| Registry state of the ECDSA account | ECDSA | ML-DSA |
+|---|---|---|
+| Not linked | yes | no |
+| Key pending | yes | only with the pending key; the first one activates it |
+| Key active (linked) | **no** | only with the active key |
+| Key active, new key pending | **no** | with the active key, or with the new key, which then replaces it |
+
+Once a key is active, the node's `ecrecover` precompile also returns nothing for that account, so contracts that use it do not
+accept the account's ECDSA signatures.
+
+An active key can be replaced with the same two steps. The registry has no function that removes it, so a linked account cannot go
+back to ECDSA.
+
+### Differences
+
+| | Hybrid mode | Full ML-DSA account |
+|---|---|---|
+| Address | stays the ECDSA address | made from the ML-DSA key |
+| Key Registry entry | required | not needed, unless the key is changed |
+| First ML-DSA transaction | after `propose` | at once |
+| `isLocked(account)` | `true` once the key is active | `false`, until the key is changed |
+| Changing the key | `propose`, then a transaction with the new key | the same; the first key then stops working |
+
+`pqkeys.CheckSender` holds the ML-DSA rules, and `pqkeys.Locked` tells whether an account has an active key. Refusing ECDSA
+transactions and the `ecrecover` rule are done by the node, which calls `pqkeys.Locked`.
+
+## Key Registry contract
 
 The contract is live on both networks, with verified source code on the block explorers:
 
