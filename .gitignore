@@ -1,0 +1,12 @@
+# Go build output
+*.exe
+*.test
+*.out
+
+# Secrets: never commit keys
+.env
+.env.*
+*.key
+*.pem
+key*.json
+keystore/
